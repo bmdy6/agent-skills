@@ -136,7 +136,7 @@ def run_model(command, directory, prompt, timeout, *, env=None):
             pass
         raise
     if proc.returncode:
-        codes = re.findall(r'grok_(?:login_required|rate_limited|page_changed|timeout)', err)
+        codes = re.findall(r'(?:grok_(?:login_required|rate_limited|page_changed|timeout)|agy_[a-z_]+)', err)
         raise ValueError(codes[-1] if codes else 'model_exit_' + str(proc.returncode))
     return extract_json(out)
 
@@ -156,7 +156,7 @@ def main():
             total = seconds(os.environ.get('AGY_ASK_TIMEOUT', '600'))
             deadline = time.monotonic() + total
             gemini = run_model(command('agy-ask'), safe, sys.argv[2], max(0.1, total - 10),
-                               env=dict(os.environ, AGY_ASK_TIMEOUT=str(max(0.1, total - 15)) + 's'))
+                               env=dict(os.environ, AGY_ASK_NO_TOOLS='1', AGY_ASK_TIMEOUT=str(max(0.1, total - 15)) + 's'))
             try:
                 budget = min(seconds(os.environ.get('GROK_ASK_TIMEOUT', '600')), deadline - time.monotonic() - 5)
                 if budget <= 1:
@@ -170,7 +170,8 @@ def main():
             print(json.dumps(merge_reviews(gemini, grok), ensure_ascii=False, allow_nan=False))
         return 0
     except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-        print('gemini_or_merge_failed:' + type(exc).__name__, file=sys.stderr)
+        reason = str(exc) if re.fullmatch(r'agy_[a-z_]+', str(exc)) else ('agy_timeout' if isinstance(exc, subprocess.TimeoutExpired) else type(exc).__name__)
+        print('gemini_or_merge_failed:' + reason, file=sys.stderr)
         return 1
 
 

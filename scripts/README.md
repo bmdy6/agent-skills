@@ -5,18 +5,29 @@
 Python 3.9+、macOS、现有 Ego Lite 登录会话和已安装的 `agy` CLI 是运行前提。
 
 ```sh
-install -m 755 scripts/grok-ask scripts/cross-review "$HOME/.local/bin/"
+install -m 755 scripts/agy-ask scripts/grok-ask scripts/cross-review "$HOME/.local/bin/"
 python3 -m unittest discover -s scripts/tests -v
 cross-review /tmp '审查任务及完整公开 diff'
 ```
 
-`scripts/agy-ask` 是已有本机脚本的原样快照，用于版本留档。
-已有安装无需覆盖。新机器上可单独安装它；其中 SSH 分支沿用原脚本的桌面会话
-launchctl 桥接，新增两个脚本不会配置 launchd。不要在禁止该桥接的 SSH 环境运行它。
+`agy-ask --no-tools <目录> "任务"`（或 `AGY_ASK_NO_TOOLS=1`）用于已含完整 diff 的审查。
+它在临时空目录中运行，提示词禁止工具，会话级 deny 覆盖所有已文档化的权限动作，
+并检查 stream-json：出现工具步骤、权限拒绝、失败状态或空回答时非零退出。
+成功时只把最终 response 文本写到 stdout；诊断及稳定原因码写到 stderr。
+`cross-review` 总是启用该模式。无工具模式不会读取传入目录，不能和 `--copy` 同用。
+
+agy 当前没有经验证的 CLI 参数能从模型中移除全部工具；`tools: []` 仍会列出工具。
+因此该开关是提示词约束 + 权限拒绝 + 结果检查，不声称工具定义完全不可见，
+也不把它当作操作系统沙箱。未经权限保护的内部工具若仍被模型调用，本轮结果也会被拒绝。
+普通 `agy-ask` 保留原有只读顾问和 `--copy` 接口，不自动启用无工具模式。
+
+SSH 下仍借助临时 launchctl 作业访问桌面登录凭据；完成、超时及取消时 bootout。
+不创建持久服务。禁止该桥接的 SSH 环境不要运行；本地桌面调用无需 launchctl。
+包装器现在使用 Python 3.9+，与另外两个脚本一致。
 
 ## 数据边界
 
-目录参数只为接口兼容，两个新增脚本均不读取该目录。Grok 只提交任务文本，
+cross-review 和 grok-ask 的目录参数只为接口兼容，均不读取该目录。Grok 只提交任务文本，
 不上传文件、不读取历史聊天、不点击账户设置或升级按钮。
 Gemini 在新建的临时空目录中运行，避免读取 job-agent 的私有任务日志。
 调用者必须仅在任务文本中提供已获授权的内容；不要把简历、日志、密钥放进提示词。
@@ -30,8 +41,24 @@ Grok 只提取回答正文，排除推理轨迹、界面工具栏和侧栏历史
   2026-11-30 实测当前订阅可用 Expert，Heavy 需要另一档订阅。
 - `GROK_ASK_TIMEOUT`：正数秒，默认 600；也接受 `600s`。grok-ask 对整个 CLI 设截止时间。
 - `AGY_ASK_TIMEOUT`：cross-review 的总时间预算，默认 600 秒（兼容 job-agent
-  `ops/local.py` 传入的 `600s`）。Gemini CLI 最多使用预算减 15 秒（外层包装器限预算减 10 秒），Grok 使用剩余预算，
+  `600s` 环境变量格式）。Gemini CLI 最多使用预算减 15 秒（外层包装器限预算减 10 秒），Grok 使用剩余预算，
   并预留 5 秒给 JSON 输出。Grok 自身超时也会被剩余预算截短，避免被外层超时杀掉而无法降级。
+
+## Gemini 退出码
+
+| 退出码 | stderr 原因码 | 含义 |
+| --- | --- | --- |
+| 2 | argparse 用法诊断 | 参数、目录、超时配置非法 |
+| 3 | `agy_permission_denied` / `agy_tools_forbidden` | 权限拒绝 / 无工具模式出现工具步骤 |
+| 4 | `agy_empty_output` | SUCCESS 但无回答 |
+| 5 | `agy_cli_failed` / `agy_bridge_failed` | CLI、状态或桌面桥接失败 |
+| 6 | `agy_protocol_error` | 流式协议或结果数量错误 |
+| 124 | `agy_timeout` | 包装器截止时间耗尽 |
+| 128 + signal | `agy_cancelled` | 取消并清理 |
+
+CLI 自身超时若先返回 ERROR，将以 `agy_cli_failed` 报出。
+失败 stdout 为空；cross-review 会保留 Gemini 原因码，例如
+`gemini_or_merge_failed:agy_permission_denied`，不再只报 ValueError。
 
 ## 网页与失败行为
 
@@ -56,5 +83,8 @@ important 分类不会被 nit 降级。resolved 只保留两个模型的交集�
 防止单模型误消除旧问题。合并后超过 30 条直接失败，禁止静默截断。
 路径是否属于 supplied diff 和 resolved 是否属于 prior findings，仍由 job-agent 消费端校验。
 
-只安装命令不会切换生产审查配置。实际切换需要把 `ops.cross_reviewer.command`
-改成 cross-review 的绝对路径数组，保留 model 和其它门禁，另行验证。
+只安装命令不会切换生产审查配置。支持 `ops.reviewers` 的 job-agent 应分别配置
+Gemini（command 含 `--no-tools`，required=true）和 Grok（required=false），
+保留 general/security 两个必需 Codex 审查器，prompt_mode 为 dir_arg。
+旧版本可用 cross-review 作为 `ops.cross_reviewer.command`，保留 model 和其它门禁。
+使用受保护的 settings 命令预览、确认、回读；具体运行时与模型可用性需另行验证。

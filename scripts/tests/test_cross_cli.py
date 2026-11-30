@@ -37,7 +37,8 @@ class CLITests(unittest.TestCase):
         self.assertIn('grok_skipped:grok_timeout', err)
 
     def test_both_success(self):
-        code, out, err, _ = self.invoke([{'findings': []}, {'findings': []}])
+        code, out, err, run = self.invoke([{'findings': []}, {'findings': []}])
+        self.assertEqual(run.call_args_list[0].kwargs['env']['AGY_ASK_NO_TOOLS'], '1')
         self.assertEqual((code, m.extract_json(out), err), (0, {'findings': [], 'resolved': []}, ''))
 
     def test_environment_models_are_inherited(self):
@@ -46,6 +47,16 @@ class CLITests(unittest.TestCase):
         with patch.object(m.subprocess, 'Popen', return_value=proc) as popen:
             self.assertEqual(m.run_model('agy-ask','/tmp','task', 1), {'findings': []})
             self.assertNotIn('env', popen.call_args.kwargs)
+
+    def test_agy_reason_survives_cross_review(self):
+        code, out, err, _ = self.invoke([ValueError('agy_permission_denied')])
+        self.assertEqual((code, out), (1, ''))
+        self.assertEqual(err, 'gemini_or_merge_failed:agy_permission_denied\n')
+        proc = unittest.mock.Mock(returncode=3)
+        proc.communicate.return_value = ('', 'agy_permission_denied:headless refused')
+        with patch.object(m.subprocess, 'Popen', return_value=proc):
+            with self.assertRaisesRegex(ValueError, 'agy_permission_denied'):
+                m.run_model('agy-ask', '/tmp', 'task', 1)
 
     def test_nonzero_model_exit_even_with_valid_json_fails(self):
         proc = unittest.mock.Mock(returncode=1)
