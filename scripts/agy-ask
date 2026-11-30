@@ -1,0 +1,42 @@
+#!/bin/zsh
+# agy-ask: 请 Gemini 当顾问（只读）。用法: agy-ask [--copy] <目录> "任务"
+#   --copy  先把目录复制到临时目录再给它看（不含 .git/node_modules），原目录绝对碰不到
+# 配置: AGY_ASK_MODEL（默认 gemini-3.8-flash-high）、AGY_ASK_TIMEOUT（默认 600s）
+# SSH 下 agy 读不到钥匙串里的登录，所以借 launchctl 跑在桌面会话里。
+set -e
+copy=0; [[ "$1" == "--copy" ]] && { copy=1; shift; }
+dir=${1:?用法: agy-ask [--copy] <目录> "任务"}; task=${2:?缺任务}
+dir=${dir:A}; [[ -d $dir ]] || { echo "目录不存在: $dir" >&2; exit 1; }
+model=${AGY_ASK_MODEL:-gemini-3.8-flash-high}; tmo=${AGY_ASK_TIMEOUT:-600s}
+settings='{"permissions":{"allow":["command(cat)","command(ls)","command(head)","command(tail)","command(rg)","command(grep)","command(find)","command(wc)","command(sed -n)","command(git log)","command(git diff)","command(git show)","command(git status)"]}}'
+work=$(mktemp -d /tmp/agy-ask.XXXXXX)
+if (( copy )); then rsync -a --exclude .git --exclude node_modules --exclude .venv "$dir/" "$work/src/"; dir=$work/src; fi
+rules="你是顾问，只读。不要创建、修改、删除任何文件，不要运行会改动状态的命令。
+用中文回答，先给结论，再逐条给建议；每条写清：改哪里、改成什么、为什么。
+不确定的标「不确定」，不要编造功能、数据或承诺。"
+print -r -- "$rules
+
+任务：
+$task" > $work/prompt.txt
+cat > $work/run.sh <<R
+#!/bin/zsh
+export PATH=/opt/homebrew/bin:\$HOME/.local/bin:\$PATH
+cd ${(q)dir}
+agy --mode plan --settings ${(q)settings} --model ${(q)model} --print-timeout $tmo -p="\$(cat $work/prompt.txt)" > $work/out.txt 2>&1
+touch $work/done
+R
+chmod +x $work/run.sh
+label=tmp.agyask.$$
+cat > $work/job.plist <<P
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>$label</string><key>ProgramArguments</key><array><string>$work/run.sh</string></array><key>RunAtLoad</key><true/></dict></plist>
+P
+if [[ -n $SSH_CONNECTION ]]; then
+  launchctl bootstrap gui/$(id -u) $work/job.plist
+  while [[ ! -f $work/done ]]; do sleep 2; done
+  launchctl bootout gui/$(id -u)/$label 2>/dev/null || true
+else
+  $work/run.sh
+fi
+cat $work/out.txt
+rm -rf $work

@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Sequential Gemini + optional Grok review; stdout is only the review contract."""
+import copy
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def seconds(value):
+    value = float(str(value).removesuffix('s'))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError('timeout must be a positive number of seconds')
+    return value
+
+
+def validate(value):
+    if not isinstance(value, dict) or set(value) not in ({'findings'}, {'findings', 'resolved'}):
+        raise ValueError('expected findings object')
+    fs, resolved = value['findings'], value.get('resolved', [])
+    if not isinstance(fs, list) or len(fs) > 30:
+        raise ValueError('invalid findings list')
+    if (not isinstance(resolved, list) or len(resolved) > 30
+            or any(not isinstance(x, str) or not re.fullmatch('[a-f0-9]{64}', x) for x in resolved)
+            or len(set(resolved)) != len(resolved)):
+        raise ValueError('invalid resolved IDs')
+    fields = {'priority', 'path', 'line', 'title', 'detail'}
+    for f in fs:
+        if not isinstance(f, dict) or set(f) not in (fields, fields | {'category'}):
+            raise ValueError('invalid finding fields')
+        if type(f['priority']) is not int or f['priority'] not in (1, 2, 3):
+            raise ValueError('invalid priority')
+        if type(f['line']) is not int or not 1 <= f['line'] <= 1000000:
+            raise ValueError('invalid line')
+        if not isinstance(f['path'], str) or not f['path'].strip():
+            raise ValueError('invalid path')
+        if 'category' in f and f['category'] not in ('important', 'nit', 'pre_existing'):
+            raise ValueError('invalid category')
+        for key, limit in [('title', 200), ('detail', 1600)]:
+            if not isinstance(f[key], str) or not f[key].strip() or len(f[key]) > limit:
+                raise ValueError('invalid finding text')
+    return value
+
+
+def unique_keys(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError('duplicate JSON key')
+        value[key] = item
+    return value
+
+
+def extract_json(text):
+    """Find complete outer JSON values, never mistake a nested object for a review."""
+    candidates = []
+    start, stack, quoted, escape = None, [], False, False
+    for i, ch in enumerate(text):
+        if start is None:
+            if ch in '{[':
+                start, stack = i, [ch]
+            continue
+        if quoted:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                quoted = False
+        elif ch == '"':
+            quoted = True
+        elif ch in '{[':
+            stack.append(ch)
+        elif ch in '}]':
+            if not stack or (stack[-1], ch) not in (('{', '}'), ('[', ']')):
+                raise ValueError('unbalanced JSON')
+            stack.pop()
+            if not stack:
+                raw = text[start:i+1]
+                try:
+                    candidates.append(json.loads(raw, object_pairs_hook=unique_keys,
+                                                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError('invalid constant'))))
+                except json.JSONDecodeError:
+                    # Prose can contain [P2], [notes], or {placeholders}.
+                    if re.match(r'\s*[\[{]\s*[\{\"]', raw):
+                        raise ValueError('malformed JSON candidate')
+                start = None
+    if start is not None or len(candidates) != 1:
+        raise ValueError('expected exactly one complete JSON object')
+    return validate(candidates[0])
+
+
+def merge_reviews(gemini, grok):
+    validate(gemini)
+    if grok is not None:
+        validate(grok)
+    merged = {}
+    for review in (gemini, grok or {'findings': []}):
+        for original in review['findings']:
+            f = copy.deepcopy(original)
+            key = (f['path'], f['line'], f['title'])
+            old = merged.get(key)
+            if old:
+                category = lambda x: x.get('category', 'important' if x['priority'] <= 2 else 'nit')
+                # Never allow a nit to downgrade an important blocker.
+                cats = (category(old), category(f))
+                winner = f if f['priority'] < old['priority'] else old
+                f = dict(winner, priority=min(f['priority'], old['priority']))
+                f['category'] = min(cats, key={'important': 0, 'pre_existing': 1, 'nit': 2}.__getitem__)
+            merged[key] = f
+    resolved = sorted(set(gemini.get('resolved', [])) & set((grok or {}).get('resolved', [])))
+    return validate({'findings': list(merged.values()), 'resolved': resolved})
+
+
+def run_model(command, directory, prompt, timeout, *, env=None):
+    kwargs = {} if env is None else {'env': env}
+    proc = subprocess.Popen([command, str(directory), prompt], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True, **kwargs)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException:
+        # Let nested wrappers cancel their own browser subprocess before forcing exit.
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+        except ProcessLookupError:
+            pass
+        raise
+    if proc.returncode:
+        codes = re.findall(r'grok_(?:login_required|rate_limited|page_changed|timeout)', err)
+        raise ValueError(codes[-1] if codes else 'model_exit_' + str(proc.returncode))
+    return extract_json(out)
+
+
+def main():
+    if len(sys.argv) != 3 or not Path(sys.argv[1]).is_dir():
+        print('usage: cross-review <directory> "task"', file=sys.stderr)
+        return 2
+    # The directory is interface compatibility only. Models receive just the task.
+    # Gemini's CLI can read its cwd, so run it in a new empty directory, never the caller's private task logs.
+    binaries = Path(__file__).resolve().parent
+    def command(name):
+        sibling = binaries / name
+        return str(sibling) if sibling.exists() else name
+    try:
+        with tempfile.TemporaryDirectory(prefix='cross-review-') as safe:
+            total = seconds(os.environ.get('AGY_ASK_TIMEOUT', '600'))
+            deadline = time.monotonic() + total
+            gemini = run_model(command('agy-ask'), safe, sys.argv[2], max(0.1, total - 10),
+                               env=dict(os.environ, AGY_ASK_TIMEOUT=str(max(0.1, total - 15)) + 's'))
+            try:
+                budget = min(seconds(os.environ.get('GROK_ASK_TIMEOUT', '600')), deadline - time.monotonic() - 5)
+                if budget <= 1:
+                    raise ValueError('grok_timeout')
+                grok = run_model(command('grok-ask'), safe, sys.argv[2], budget,
+                                 env=dict(os.environ, GROK_ASK_TIMEOUT=str(budget - 1)))
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                reason = str(exc) if re.fullmatch(r'grok_\w+', str(exc)) else ('grok_timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'grok_page_changed')
+                print('grok_skipped:' + reason, file=sys.stderr)
+                grok = None
+            print(json.dumps(merge_reviews(gemini, grok), ensure_ascii=False, allow_nan=False))
+        return 0
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        print('gemini_or_merge_failed:' + type(exc).__name__, file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

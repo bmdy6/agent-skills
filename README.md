@@ -39,6 +39,11 @@ npx skills add bmdy6/agent-skills --skill pr-delivery-review
 - 部分技能会提到这里没有收录的其他技能（如 `handling-code-review`），缺了不影响单独使用。
 - `learning-knowledge-workflow` 依赖 [knowledge-mcp](https://github.com/bmdy6/knowledge-mcp)。
 
+## 审查命令
+
+[`scripts/`](scripts/README.md) 提供 `grok-ask` 和 `cross-review`：复用 Ego Lite 的 Grok 网页订阅，
+与现有 Gemini `agy-ask` 顺序交叉审查，输出 job-agent 审查 JSON。安装方式、数据边界和失败降级见脚本说明。
+
 ## 许可
 
 [MIT](LICENSE)

@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Ask Grok via the existing Ego Lite session. Never read the directory's files."""
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+
+BROWSER_SCRIPT = r'''
+let task;
+const fail = (code, detail) => { throw new Error(code + ":" + detail); };
+try {
+  const spaces = (await listTaskSpaces()).filter(s => s.name === "grok-ask");
+  if (spaces.length > 1) fail("grok_page_changed", "ambiguous task spaces");
+  const entry = spaces[0];
+  if (entry && entry.ownership !== "agent" && !(entry.ownership === "user" && entry.id === input.finishedSpaceId))
+    fail("grok_page_changed", "task space is under user control; resume manually");
+  task = !entry ? await taskSpace("grok-ask") : entry.ownership === "user" ? await claimTaskSpace(entry.id) : await taskSpace(entry.id);
+  let pages = await task.pages();
+  if (!pages.length && entry) {
+    const tabs = await task.tabs();
+    if (tabs.length !== 1 || !/^https:\/\/grok\.com(?:\/|$)/.test(tabs[0].url))
+      fail("grok_page_changed", "unexpected retained tab");
+    pages = [await task.adopt(tabs[0].page)];
+  }
+  if (pages.length > 1) fail("grok_page_changed", "unexpected pages in dedicated space");
+  const page = pages[0] ?? task.page("p1");
+  const editor = '[contenteditable="true"][role="textbox"]';
+  // Root navigation starts a fresh conversation; never open history or bots.
+  await page.goto("https://grok.com/");
+  await page.waitForFunction(() => document.querySelector('[contenteditable="true"][role="textbox"]') ||
+    [...document.querySelectorAll('a,button')].some(e => /^(Log in|Sign in|登录|登入)$/i.test(e.innerText.trim())), undefined, {timeout: 20000});
+  const login = await page.evaluate(() => ({
+    account: [...document.querySelectorAll('button[aria-label]')].some(e => /账户菜单|account menu/i.test(e.getAttribute('aria-label'))),
+    signin: [...document.querySelectorAll('a,button')].some(e => /^(Log in|Sign in|登录|登入)$/i.test(e.innerText.trim()))
+  }));
+  if (!login.account && login.signin) {
+    await task.handOff();
+    fail("grok_login_required", "log in at grok.com in Ego Lite once");
+  }
+  if (!login.account) fail("grok_page_changed", "cannot confirm signed-in account");
+  // Observe before choosing any controls; no account/settings/upgrade actions.
+  await page.snapshot();
+  const trigger = 'button[aria-label^="型号:"],button[aria-label^="Model:"]';
+  await page.click(trigger);
+  await page.waitForSelector('[role="menu"] [role="menuitemcheckbox"]', {timeout:10000});
+  const options = await page.evaluate(() => [...document.querySelectorAll('[role="menu"] [role="menuitemcheckbox"]')].map(e => ({
+    name: e.innerText.trim().split('\n')[0],
+    unavailable: e.getAttribute('aria-disabled') === 'true' || /需要|requires?|upgrade/i.test(e.textContent)
+  })));
+  const wanted = input.model || ["Heavy", "Expert"].find(name => options.some(o => o.name === name && !o.unavailable));
+  const selected = options.find(o => o.name.toLowerCase() === wanted?.toLowerCase() && !o.unavailable);
+  if (!selected) fail("grok_page_changed", "requested reasoning model unavailable");
+  await page.click('loc=role:menuitemcheckbox[name=' + JSON.stringify(selected.name) + ']');
+  await page.waitForFunction(name => [...document.querySelectorAll('button')].some(e =>
+    /^(型号:|Model:)/.test(e.getAttribute('aria-label') || '') && e.innerText.trim() === name), selected.name, {timeout:10000});
+  console.error('grok_model:' + selected.name);
+  if (await page.evaluate(() => document.querySelectorAll('[data-testid="user-message"],[data-testid="assistant-message"]').length))
+    fail("grok_page_changed", "new conversation is not empty");
+  await page.fill(editor, input.prompt);
+  await page.press(editor, "Enter");
+  // Completion requires the transcript's explicit idle signal and response actions,
+  // not merely a pause in streaming text. Extract only the assistant's answer.
+  await page.waitForFunction(() => {
+    const alerts = [...document.querySelectorAll('[role="alert"],[role="dialog"],[data-testid*="error"],[data-testid*="limit"]')]
+      .map(e => e.innerText).join('\n');
+    const limited = /rate limit|usage limit|limit reached|too many requests|达到.{0,8}上限|请求过多|使用次数.{0,8}上限/i.test(alerts);
+    const answer = document.querySelector('[data-testid="assistant-message"] [data-response-markdown]');
+    const log = document.querySelector('[data-testid="chat-transcript-scroller"]');
+    return limited || (answer?.innerText.trim() && log?.getAttribute('aria-busy') === 'false' &&
+      document.querySelector('[data-testid="response-footer-actions"]'));
+  }, undefined, {timeout:input.timeout * 1000});
+  const result = await page.evaluate(() => {
+    const alerts = [...document.querySelectorAll('[role="alert"],[role="dialog"],[data-testid*="error"],[data-testid*="limit"]')]
+      .map(e => e.innerText).join('\n');
+    if (/rate limit|usage limit|limit reached|too many requests|达到.{0,8}上限|请求过多|使用次数.{0,8}上限/i.test(alerts)) return {limited:true};
+    const answers = [...document.querySelectorAll('[data-testid="assistant-message"] [data-response-markdown]')];
+    if (answers.length !== 1) return {};
+    const clone = answers[0].cloneNode(true);
+    for (const pre of clone.querySelectorAll('pre')) {
+      const code = pre.querySelector('code');
+      if (code) pre.replaceWith(document.createTextNode('\n' + code.textContent + '\n'));
+    }
+    for (const el of clone.querySelectorAll('button,[hidden],[data-no-copy]')) el.remove();
+    // Detached innerText loses block boundaries in some engines; attach hidden offscreen for layout.
+    clone.style.cssText = 'position:fixed;left:-100000px;white-space:pre-wrap';
+    document.body.appendChild(clone);
+    const text = clone.innerText;
+    clone.remove();
+    return {text};
+  });
+  if (result.limited) fail("grok_rate_limited", "web subscription usage limit");
+  if (!result.text?.trim()) fail("grok_page_changed", "answer DOM unavailable");
+  console.log("GROK_ASK_RESULT:" + JSON.stringify({text:result.text, spaceId:task.spaceId}));
+  // The launcher finishes this round separately, then records the retained space ID.
+} catch (error) {
+  const msg = String(error.message || error);
+  const code = msg.match(/grok_(login_required|rate_limited|page_changed|timeout)/)?.[0] ||
+    (/timeout|timed out/i.test(msg) ? 'grok_timeout' : 'grok_page_changed');
+  console.log('GROK_ASK_ERROR:' + code);
+}
+'''
+
+
+def cancelled(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def main():
+    signal.signal(signal.SIGTERM, cancelled)
+    started = time.monotonic()
+    if len(sys.argv) != 3 or not Path(sys.argv[1]).is_dir():
+        print('grok_page_changed:usage: grok-ask <directory> "task"', file=sys.stderr)
+        return 2
+    try:
+        timeout = float(os.environ.get('GROK_ASK_TIMEOUT', '600').removesuffix('s'))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError()
+    except ValueError:
+        print('grok_page_changed:invalid GROK_ASK_TIMEOUT', file=sys.stderr)
+        return 2
+    cache = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'grok-ask'
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (cache / 'lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('grok_page_changed:another grok-ask is running', file=sys.stderr)
+            return 1
+        state = cache / 'finished-space.json'
+        try:
+            finished_id = json.loads(state.read_text()).get('spaceId')
+        except (OSError, ValueError, AttributeError):
+            finished_id = None
+        script = 'const input = ' + json.dumps(dict(prompt=sys.argv[2], model=os.environ.get('GROK_ASK_MODEL', ''), timeout=timeout, finishedSpaceId=finished_id)) + ';\n' + BROWSER_SCRIPT
+        try:
+            remaining = timeout - (time.monotonic() - started)
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired("ego-browser", timeout)
+            proc = subprocess.Popen([str(Path.home() / '.local/bin/ego-browser'), 'nodejs'],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, start_new_session=True)
+            try:
+                out, err = proc.communicate(script, timeout=remaining)
+            except BaseException:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate()
+                raise
+        except subprocess.TimeoutExpired:
+            print('grok_timeout:deadline exceeded', file=sys.stderr)
+            return 1
+        except OSError:
+            print('grok_page_changed:Ego Lite CLI unavailable', file=sys.stderr)
+            return 1
+        # SDK notices/snapshots must never contaminate stdout or leak history.
+        results = [line for line in (out + '\n' + err).splitlines() if line.startswith('GROK_ASK_RESULT:')]
+        errors = [line for line in (out + '\n' + err).splitlines() if line.startswith('GROK_ASK_ERROR:')]
+        for line in (out + '\n' + err).splitlines():
+            line = line.removeprefix('[error] ')
+            if line.startswith('grok_model:'):
+                print(line, file=sys.stderr)
+        if proc.returncode or errors or len(results) != 1:
+            code = errors[-1].split(':', 1)[1] if errors else 'grok_page_changed'
+            print(code + ':Ego Lite Grok request failed; inspect the grok-ask task space', file=sys.stderr)
+            return 1
+        try:
+            result = json.loads(results[0].split(':', 1)[1])
+            if not isinstance(result, dict) or not isinstance(result.get('text'), str) or not result['text'].strip():
+                raise ValueError()
+        except (ValueError, TypeError):
+            print('grok_page_changed:invalid runtime result', file=sys.stderr)
+            return 1
+        if type(result.get('spaceId')) is int:
+            finish = 'const t = await taskSpace(' + str(result['spaceId']) + '); const pages = await t.pages(); await t.finish({keep:pages.map(p=>p.label)});'
+            try:
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired('ego-browser finish', timeout)
+                done = subprocess.run([str(Path.home() / '.local/bin/ego-browser'), 'nodejs'],
+                                      input=finish, capture_output=True, text=True, timeout=min(10, remaining))
+                if done.returncode:
+                    raise OSError('finish failed')
+                state.write_text(json.dumps({'spaceId':result['spaceId']}))
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                code = 'grok_timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'grok_page_changed'
+                print(code + ':could not finish dedicated task space', file=sys.stderr)
+                return 1
+        print(result['text'])
+        return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
