@@ -50,6 +50,75 @@ class AgyCLI(unittest.TestCase):
         self.assertIn('Do not use any tools', c['args'][-1])
         self.assertFalse(Path(c['cwd']).exists())
 
+    def test_explicit_review_uses_native_schema_and_structured_result(self):
+        event={'event':'result','result':{'status':'SUCCESS','response':'Displayed summary',
+                                         'structured_output':{'findings':[]}}}
+        p,c=self.run_fake(event,args=('--review-json',))
+        self.assertEqual((p.returncode,p.stdout),(0,'{"findings":[]}\n'),p.stderr)
+        schema=json.loads(c['args'][c['args'].index('--json-schema')+1])
+        self.assertFalse(schema['additionalProperties'])
+        self.assertEqual(schema['required'],['findings'])
+        findings=schema['properties']['findings']
+        self.assertEqual(findings['maxItems'],30)
+        self.assertFalse(findings['items']['additionalProperties'])
+        settings=json.loads(c['args'][c['args'].index('--settings')+1])
+        self.assertFalse(settings['permissions']['allow'])
+        self.assertIn('command(*)',settings['permissions']['deny'])
+        self.assertIn('Do not use any tools',c['args'][-1])
+
+    def test_review_response_fallback_and_text_mode_separation(self):
+        event={'event':'result','result':{'status':'SUCCESS','response':'{"findings":[]}'}}
+        p,_=self.run_fake(event,args=('--review-json',))
+        self.assertEqual((p.returncode,p.stdout),(0,'{"findings":[]}\n'))
+        event['result'].update(response='plain text',structured_output={'findings':[]})
+        for args in ((),('--no-tools',)):
+            p,c=self.run_fake(event,args=args)
+            self.assertEqual((p.returncode,p.stdout),(0,'plain text\n'))
+            self.assertNotIn('--json-schema',c['args'])
+
+    def test_explicit_review_accepts_native_only_with_optional_fields(self):
+        value={'findings':[{'priority':2,'path':'a.py','line':1,'title':'a','detail':'b','category':'important'}],
+               'resolved':['f'*64]}
+        for native in (value,json.dumps(value)):
+            p,_=self.run_fake({'event':'result','result':{'status':'SUCCESS','structured_output':native}},
+                             args=('--review-json',))
+            self.assertEqual(p.returncode,0,p.stderr)
+            self.assertEqual(json.loads(p.stdout),value)
+
+    def test_explicit_review_rejects_mixed_or_duplicate_json(self):
+        for response in ({'findings':[]},'Explanation {"findings":[]}',
+                         '{"findings":[]} {"findings":[]}','{"findings":[],"findings":[]}'):
+            with self.subTest(response=response):
+                p,_=self.run_fake({'event':'result','result':{'status':'SUCCESS','response':response}},
+                                 args=('--review-json',))
+                self.assertEqual((p.returncode,p.stdout),(6,''))
+        duplicate_result='{"event":"result","result":{"status":"SUCCESS","structured_output":{"findings":[],"findings":[]}}}'
+        p,_=self.run_fake(duplicate_result,args=('--review-json',))
+        self.assertEqual((p.returncode,p.stdout),(6,''))
+
+    def test_explicit_review_rejects_invalid_native_output_without_text_fallback(self):
+        for native in (None,[],{'findings':[],'extra':True},
+                       {'findings':[{'priority':True,'path':'a.py','line':1,'title':'a','detail':'b'}]},
+                       {'findings':[],'resolved':['bad']},'{"findings":[],"findings":[]}'):
+            with self.subTest(native=native):
+                p,_=self.run_fake({'event':'result','result':{'status':'SUCCESS',
+                    'response':'{"findings":[]}','structured_output':native}},args=('--review-json',))
+                self.assertEqual((p.returncode,p.stdout),(6,''))
+                self.assertIn('agy_protocol_error',p.stderr)
+
+    def test_review_still_requires_one_success_without_permissions_or_tools(self):
+        success={'event':'result','result':{'status':'SUCCESS','structured_output':{'findings':[]}}}
+        tool={'event':'step_update','step_update':{'step_type':'tool','tool_name':'read_file'}}
+        for events,stderr,code,expected in (
+            ([success,success],'',0,6),
+            ([tool,success],'',0,3),
+            ([success],'tool auto-denied',0,3),
+            ([success],'',1,5),
+        ):
+            with self.subTest(expected=expected):
+                p,_=self.run_fake('\n'.join(map(json.dumps,events)),code=code,stderr=stderr,args=('--review-json',))
+                self.assertEqual((p.returncode,p.stdout),(expected,''))
+
     def test_soft_permission_denial_is_nonzero_and_no_stdout(self):
         p,_=self.run_fake({'event':'result','result':{'status':'SUCCESS','response':''}},stderr='jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.')
         self.assertEqual((p.returncode,p.stdout),(3,''))
