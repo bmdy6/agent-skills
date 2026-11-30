@@ -35,6 +35,89 @@ CONSULTANT = '''你是顾问，只读。不要创建、修改、删除任何文�
 不确定的标「不确定」，不要编造功能、数据或承诺。'''
 
 
+REVIEW_LIMIT = 30
+RESOLVED_ID = r'^[a-f0-9]{64}$'
+CATEGORIES = ('important', 'nit', 'pre_existing')
+TEXT_LIMITS = {'path': 4096, 'title': 200, 'detail': 1600}
+FINDING_FIELDS = {'priority', 'line', *TEXT_LIMITS}
+REVIEW_SCHEMA = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['findings'],
+    'properties': {
+        'findings': {
+            'type': 'array', 'maxItems': REVIEW_LIMIT,
+            'items': {
+                'type': 'object', 'additionalProperties': False,
+                'required': sorted(FINDING_FIELDS),
+                'properties': {
+                    'priority': {'type': 'integer', 'enum': [1, 2, 3]},
+                    'line': {'type': 'integer', 'minimum': 1, 'maximum': 1_000_000},
+                    'category': {'type': 'string', 'enum': list(CATEGORIES)},
+                    **{name: {'type': 'string', 'pattern': r'\S', 'maxLength': limit}
+                       for name, limit in TEXT_LIMITS.items()},
+                },
+            },
+        },
+        'resolved': {
+            'type': 'array', 'maxItems': REVIEW_LIMIT, 'uniqueItems': True,
+            'items': {'type': 'string', 'pattern': RESOLVED_ID},
+        },
+    },
+}
+
+
+def strict_json(text):
+    def object_from_pairs(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError('duplicate JSON key')
+            obj[key] = value
+        return obj
+
+    def invalid_constant(value):
+        raise ValueError('invalid JSON constant: ' + value)
+
+    return json.loads(text, object_pairs_hook=object_from_pairs, parse_constant=invalid_constant)
+
+
+def review_json(result):
+    # If the provider supplied a native result, malformed native data must fail closed.
+    if 'structured_output' in result:
+        value = result['structured_output']
+    else:
+        value = result.get('response')
+        if not isinstance(value, str):
+            raise ValueError('expected review response text')
+    if isinstance(value, str):
+        value = strict_json(value)
+    if not isinstance(value, dict) or set(value) not in ({'findings'}, {'findings', 'resolved'}):
+        raise ValueError('expected findings object')
+    resolved = value.get('resolved', [])
+    if (not isinstance(resolved, list) or len(resolved) > REVIEW_LIMIT
+            or any(not isinstance(key, str) or not re.fullmatch(RESOLVED_ID, key) for key in resolved)
+            or len(set(resolved)) != len(resolved)):
+        raise ValueError('invalid resolved finding IDs')
+    findings = value['findings']
+    if not isinstance(findings, list) or len(findings) > REVIEW_LIMIT:
+        raise ValueError('invalid findings list')
+    for item in findings:
+        if not isinstance(item, dict) or set(item) not in (FINDING_FIELDS, FINDING_FIELDS | {'category'}):
+            raise ValueError('invalid finding fields')
+        if 'category' in item and item['category'] not in CATEGORIES:
+            raise ValueError('invalid category')
+        if type(item['priority']) is not int or item['priority'] not in (1, 2, 3):
+            raise ValueError('invalid priority')
+        if type(item['line']) is not int or not 1 <= item['line'] <= 1_000_000:
+            raise ValueError('invalid line')
+        for name, limit in TEXT_LIMITS.items():
+            field = item[name]
+            if not isinstance(field, str) or not field.strip() or len(field) > limit:
+                raise ValueError('invalid finding text')
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+
+
 class Failure(Exception):
     def __init__(self, code, reason):
         self.code, self.reason = code, reason
@@ -61,13 +144,14 @@ def run_process(argv, timeout, **kwargs):
                 pass
 
 
-def response(raw, err, rc, no_tools):
+def response(raw, err, rc, no_tools, *, json_review=False):
     # Headless soft-denials can exit zero, even with a partial answer.
     denied = r'auto-denied|permission.{0,100}(?:denied|cannot prompt)|required the .{0,40}permission|permission_denied'
     if re.search(denied, err, re.I | re.S):
         raise Failure(3, 'agy_permission_denied:headless tool permission refused')
     try:
-        events = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        load_event = strict_json if json_review else json.loads
+        events = [load_event(line) for line in raw.splitlines() if line.strip()]
         if any(not isinstance(e, dict) for e in events):
             raise ValueError()
         results = [e['result'] for e in events if e.get('event') == 'result']
@@ -87,6 +171,8 @@ def response(raw, err, rc, no_tools):
             raise Failure(3, 'agy_permission_denied:headless tool permission refused')
         if rc or result.get('status') != 'SUCCESS':
             raise Failure(5, 'agy_cli_failed:exit_' + str(rc) + ':status_' + str(result.get('status')) + (':' + error[:500] if error else ''))
+        if json_review:
+            return review_json(result)
         text = result.get('response')
         if not isinstance(text, str):
             raise ValueError()
@@ -103,9 +189,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--copy', action='store_true')
     parser.add_argument('--no-tools', action='store_true', default=os.environ.get('AGY_ASK_NO_TOOLS', '0') == '1')
+    parser.add_argument('--review-json', action='store_true',
+                        help='Require a structured code-review result and imply --no-tools')
     parser.add_argument('directory', type=Path)
     parser.add_argument('task')
     args = parser.parse_args()
+    args.no_tools = args.no_tools or args.review_json
     if not args.directory.is_dir() or (args.copy and args.no_tools):
         parser.error('directory must exist; --copy cannot be combined with --no-tools')
     try:
@@ -142,6 +231,8 @@ def main():
                        os.environ.get('AGY_ASK_MODEL', 'gemini-3.8-flash-high'),
                        '--output-format', 'stream-json', '--print-timeout', str(timeout) + 's']
             command += ['--disable-slash-commands'] if args.no_tools else ['--mode', 'plan']
+            if args.review_json:
+                command += ['--json-schema', json.dumps(REVIEW_SCHEMA, separators=(',', ':'))]
             runner = work / 'run.sh'
             runner.write_text('#!/bin/sh\nexport PATH=' + shlex.quote('/opt/homebrew/bin:' + str(Path.home() / '.local/bin') + ':' + os.environ.get('PATH', '/usr/bin:/bin')) + '\ncd ' + shlex.quote(str(directory)) + ' || exit 1\n' +
                               shlex.join(command) + ' -p="$(cat ' + shlex.quote(str(prompt_path)) + ')"' +
@@ -174,7 +265,7 @@ def main():
                 # Preserve provider diagnostics only on stderr; never copy prompt data here.
                 if err.strip():
                     print(err.rstrip(), file=sys.stderr)
-                print(response(raw, err, rc, args.no_tools).rstrip())
+                print(response(raw, err, rc, args.no_tools, json_review=args.review_json).rstrip())
             finally:
                 if bridged:
                     subprocess.run(['launchctl', 'bootout', target + '/' + label], capture_output=True, timeout=10)
