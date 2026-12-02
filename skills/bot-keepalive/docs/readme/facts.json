@@ -1,0 +1,98 @@
+[
+  {
+    "id": "target-pane-interaction",
+    "claim": "Verify interaction using fresh output in the target pane",
+    "value": "在这个窗格看到本次输入被响应并出现新输出",
+    "source": "SKILL.md:19"
+  },
+  {
+    "id": "sleep-needs-evidence",
+    "claim": "Confirm sleep with independent evidence for the same time",
+    "value": "只有独立证据对应同一时段才判定休眠",
+    "source": "SKILL.md:20"
+  },
+  {
+    "id": "await-unverified",
+    "claim": "The wake effects of foreground Shell and AwaitShell have not been compared",
+    "value": "两种等待的唤醒效果尚未对照验证",
+    "source": "SKILL.md:11"
+  },
+  {
+    "id": "restart-fresh-check",
+    "claim": "Re-check the current failure immediately before an authorized restart",
+    "value": "动手前立即复查",
+    "source": "SKILL.md:30"
+  },
+  {
+    "id": "interval-default",
+    "claim": "The default heartbeat interval is 60 seconds",
+    "value": "default=60.0",
+    "source": "scripts/heartbeat_loop.py:18"
+  },
+  {
+    "id": "writes-heartbeats-jsonl",
+    "claim": "The script writes one heartbeat per line to heartbeats.jsonl",
+    "value": "Writes RUN_DIR/heartbeats.jsonl (one line per heartbeat) and RUN_DIR/events.jsonl,",
+    "source": "scripts/heartbeat_loop.py:7"
+  },
+  {
+    "id": "final-at-deadline",
+    "claim": "When able to run at the deadline, the script writes a final line and exits",
+    "value": "write_hb(\"final\")",
+    "source": "scripts/heartbeat_loop.py:126"
+  },
+  {
+    "id": "flock-one-loop",
+    "claim": "A flock keeps a single loop per run",
+    "value": "A flock on RUN_DIR/run.lock",
+    "source": "scripts/heartbeat_loop.py:8"
+  },
+  {
+    "id": "minute-heartbeats-script",
+    "claim": "A background script writes local heartbeats",
+    "value": "在后台写本地心跳",
+    "source": "SKILL.md:36"
+  },
+  {
+    "id": "heartbeat-every-60s-skill",
+    "claim": "A normal first launch writes immediately and targets a 60-second interval",
+    "value": "首次正常启动立即写一条，之后以 60 秒为目标间隔",
+    "source": "SKILL.md:36"
+  },
+  {
+    "id": "relay-30min",
+    "claim": "The agent hands off about every 30 minutes",
+    "value": "约 30 分钟接力一次",
+    "source": "SKILL.md:37"
+  },
+  {
+    "id": "await-10min-chunks",
+    "claim": "The agent waits in chunks of about 10 minutes",
+    "value": "每段等待约 10 分钟",
+    "source": "SKILL.md:37"
+  },
+  {
+    "id": "summary-json",
+    "claim": "The agent writes summary.json with the observed outcome",
+    "value": "写 `summary.json` 记录实际结果",
+    "source": "SKILL.md:38"
+  },
+  {
+    "id": "shared-usage",
+    "claim": "Usage is reported for the shared window",
+    "value": "额度变化按共享窗口报告",
+    "source": "SKILL.md:44"
+  },
+  {
+    "id": "deadline-unless-extended",
+    "claim": "Only change the deadline after an explicit user request",
+    "value": "只有用户明确延长才改截止时间",
+    "source": "SKILL.md:38"
+  },
+  {
+    "id": "nothing-after-final",
+    "claim": "No heartbeat is written after the final heartbeat",
+    "value": "if already_final(hs):",
+    "source": "scripts/heartbeat_loop.py:91"
+  }
+]

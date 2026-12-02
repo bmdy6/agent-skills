@@ -1,0 +1,42 @@
+[
+  {
+    "claim": "Interactive verification requires fresh output in response to input.",
+    "factIds": [
+      "target-pane-interaction"
+    ]
+  },
+  {
+    "claim": "验收可交互性时，以本次输入得到新输出为准。",
+    "factIds": [
+      "target-pane-interaction"
+    ]
+  },
+  {
+    "claim": "`scripts/heartbeat_loop.py` aims to write a local heartbeat to `heartbeats.jsonl` every minute.",
+    "factIds": [
+      "writes-heartbeats-jsonl",
+      "minute-heartbeats-script",
+      "interval-default"
+    ]
+  },
+  {
+    "claim": "`scripts/heartbeat_loop.py` 以每分钟一次为目标往 `heartbeats.jsonl` 写入本地心跳。",
+    "factIds": [
+      "writes-heartbeats-jsonl",
+      "minute-heartbeats-script",
+      "interval-default"
+    ]
+  },
+  {
+    "claim": "When the script can run at the deadline, it writes `final` and exits.",
+    "factIds": [
+      "final-at-deadline"
+    ]
+  },
+  {
+    "claim": "脚本在截止时能够运行的话，写出 `final` 后退出。",
+    "factIds": [
+      "final-at-deadline"
+    ]
+  }
+]
