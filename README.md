@@ -30,7 +30,7 @@ bmdy6/agent-skills/        # 公开真源（轻量，无重流程）
 │   └── owner-mode.md      # 项目负责人增强块（仅新项目按需启用）
 ├── THIRD_PARTY.md         # 第三方开源技能 & CLI 拉取清单
 ├── MCP.md                 # 自研 + 公开第三方 MCP 接入目录（按组分类）
-├── skills/                # 18 个自研技能源码
+├── skills/                # 19 个自研技能源码
 └── scripts/
     ├── link.sh            # ~65 行幂等软链脚本（打齐本机多端目录）
     └── ...                # 原有跨模型审查脚本（agy-ask / grok-ask / cross-review）
@@ -69,10 +69,11 @@ bash scripts/link.sh --prompts --dry-run  # 预览将全局提示词切换为 pr
 
 ---
 
-## 自研技能清单（18 个）
+## 自研技能清单（19 个）
 
 | 技能 | 用在什么时候 |
 | --- | --- |
+| [`ai-vault`](skills/ai-vault/SKILL.md) | 通过已安装的 `ai-vault` CLI 安全检索、检测与管理本机 API Key 与凭据 |
 | [`bot-keepalive`](skills/bot-keepalive/SKILL.md) | 检查并尽量维持 Mac 上 Orca 与云端会话的连接 |
 | [`challenging-decisions`](skills/challenging-decisions/SKILL.md) | 用于重大架构、共享契约、跨模块、外部集成或难逆转决策 |
 | [`design-from-sites`](skills/design-from-sites/SKILL.md) | 从参考网站提取可追溯到 CSS 选择器与行号的设计规范 |

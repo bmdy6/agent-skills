@@ -20,6 +20,7 @@
 | 名称 | 用途 | 上游来源 | 安装 / 拉取最新命令 |
 | --- | --- | --- | --- |
 | `orca-cli` / `orchestration` | Orca worktree、终端、嵌入式浏览器与多 Agent 编排 | Orca 客户端自带 | 安装 Orca 后自动提供，或直接保留在 `~/.agents/skills/` |
+| `agent-autoloop` | 配置 Agent 自动化中台（规则、事件插件、飞书/QQ/钉钉通道与跨机部署） | [KKKKhazix/agent-autoloop](https://github.com/KKKKhazix/agent-autoloop) | 安装至 `~/.agent-autoloop/app` 后，将 `skills/agent-autoloop` 软链到 `~/.agents/skills/` |
 | `douyin-open-cli` | 抖音开放平台扫码授权、投稿、评论与 AI 分身管理 | `douyin-open-cli` 官方 | 安装官方 `douyin-open-cli` 后由其自带命令同步技能 |
 | `xiaohongshu-layout-factory` | 把 IP 素材搭建成小红书 3:4 图集排版流水线 | [irenerachel/xiaohongshu-layout-factory-skill](https://github.com/irenerachel/xiaohongshu-layout-factory-skill) | `git clone https://github.com/irenerachel/xiaohongshu-layout-factory-skill.git ~/.agents/skills/xiaohongshu-layout-factory` |
 | `qingsheng` | 中文社交与约会破冰、接话、邀约草稿与复盘 | [tomwong001/qingsheng-skill](https://github.com/tomwong001/qingsheng-skill) | 从仓库拉取 `skill/` 目录至 `~/.agents/skills/qingsheng` |
