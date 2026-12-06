@@ -114,7 +114,7 @@ llm:
   ```bash
   # 在真实终端或通过标准输入写入，不要把密钥留在 shell 历史里
   ai-vault set FREELMAPI_API_KEY --stdin --group model-providers --service freellmapi \
-    --note "Local FreeLLMAPI unified bearer token (http://127.0.0.1:3001/v1)"
+    --description "Local FreeLLMAPI unified bearer token (http://127.0.0.1:3001/v1)"
   ```
 - **协议安全**：仅允许回环地址（`127.0.0.1`、`localhost`、`::1`）使用明文 `http://`；任何远程官方或中转地址必须使用 `https://`。
 - **兼容非 OpenAI 响应头**：接入 FreeLLMAPI 或 DeepSeek 时，关闭仅面向 OpenAI 的 `service_tier: priority` 与强制 `x-ratelimit-*` 响应头校验。
