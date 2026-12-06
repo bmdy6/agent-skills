@@ -30,7 +30,7 @@ bmdy6/agent-skills/        # 公开真源（轻量，无重流程）
 │   └── owner-mode.md      # 项目负责人增强块（仅新项目按需启用）
 ├── THIRD_PARTY.md         # 第三方开源技能 & CLI 拉取清单
 ├── MCP.md                 # 自研 + 公开第三方 MCP 接入目录（按组分类）
-├── skills/                # 19 个自研技能源码
+├── skills/                # 20 个自研技能源码
 └── scripts/
     ├── link.sh            # ~65 行幂等软链脚本（打齐本机多端目录）
     └── ...                # 原有跨模型审查脚本（agy-ask / grok-ask / cross-review）
@@ -69,7 +69,7 @@ bash scripts/link.sh --prompts --dry-run  # 预览将全局提示词切换为 pr
 
 ---
 
-## 自研技能清单（19 个）
+## 自研技能清单（20 个）
 
 | 技能 | 用在什么时候 |
 | --- | --- |
@@ -78,6 +78,7 @@ bash scripts/link.sh --prompts --dry-run  # 预览将全局提示词切换为 pr
 | [`challenging-decisions`](skills/challenging-decisions/SKILL.md) | 用于重大架构、共享契约、跨模块、外部集成或难逆转决策 |
 | [`design-from-sites`](skills/design-from-sites/SKILL.md) | 从参考网站提取可追溯到 CSS 选择器与行号的设计规范 |
 | [`flutter-ui-reader`](skills/flutter-ui-reader/SKILL.md) | 用于 Android Flutter App 界面自动化，按界面文字精确定位、点击 |
+| [`free-llm-gateway`](skills/free-llm-gateway/SKILL.md) | 为项目/脚本/Agent 接入「本地免费聚合网关优先 + DeepSeek 官方最终兜底」LLM 路由 |
 | [`learning-knowledge-workflow`](skills/learning-knowledge-workflow/SKILL.md) | 用于学习、复习、暂存知识素材、批次整理与个人知识沉淀 |
 | [`life-decision-guide`](skills/life-decision-guide/SKILL.md) | 按《高性价比人生指南》查证条目并排序回答具体人生决策 |
 | [`pr-delivery-review`](skills/pr-delivery-review/SKILL.md) | 用于 commit、push、开 PR、标记 ready 或合并前的独立复核 |
