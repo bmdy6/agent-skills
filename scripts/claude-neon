@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Run Claude Code with Gemini Neon through a session-only loopback adapter."""
+
+import http.server
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+MODEL = "gemini-4-neon"
+TOKEN = secrets.token_hex(32)
+ENDPOINT = (
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+    + MODEL
+    + ":generateContent"
+)
+calls = {}
+
+
+def uid():
+    return secrets.token_hex(12)
+
+
+def plain(x):
+    if isinstance(x, str):
+        return x
+    if any(b["type"] != "text" for b in x):
+        raise ValueError("Non-text content unsupported")
+    return "\n".join(b["text"] for b in x)
+
+
+def translate(req):
+    contents = []
+    for msg in req["messages"]:
+        parts = []
+        blocks = msg["content"]
+        if isinstance(blocks, str):
+            blocks = [{"type": "text", "text": blocks}]
+        for b in blocks:
+            t = b["type"]
+            if t == "text":
+                if b["text"]:
+                    parts.append({"text": b["text"]})
+            elif t == "tool_use":
+                parts.append(calls[b["id"]])
+            elif t == "tool_result":
+                fn = calls[b["tool_use_id"]]["functionCall"]
+                result = {
+                    "error" if b.get("is_error") else "output": plain(b["content"])
+                }
+                parts.append(
+                    {
+                        "functionResponse": dict(
+                            name=fn["name"],
+                            response=result,
+                            **({"id": fn["id"]} if "id" in fn else {}),
+                        )
+                    }
+                )
+            else:
+                raise ValueError("Unsupported content " + t)
+        if parts:
+            contents.append(
+                {
+                    "role": "model" if msg["role"] == "assistant" else "user",
+                    "parts": parts,
+                }
+            )
+    data = {
+        "contents": contents,
+        "generationConfig": {"maxOutputTokens": min(8192, req.get("max_tokens", 8192))},
+    }
+    if req.get("system"):
+        data["systemInstruction"] = {"parts": [{"text": plain(req["system"])}]}
+    if req.get("tools"):
+        data["tools"] = [
+            {
+                "functionDeclarations": [
+                    {
+                        "name": t["name"],
+                        "description": t.get("description", ""),
+                        "parametersJsonSchema": t["input_schema"],
+                    }
+                    for t in req["tools"]
+                ]
+            }
+        ]
+    return data
+
+
+def google(data):
+    key = subprocess.check_output(
+        ["ai-vault", "get", "GEMINI_API_KEY"], stderr=subprocess.DEVNULL
+    ).strip()
+    if not key or len(key.splitlines()) != 1:
+        raise ValueError("Invalid vault entry")
+    with tempfile.TemporaryFile() as f:
+        f.write(json.dumps(data).encode())
+        f.seek(0)
+        out = subprocess.check_output(
+            [
+                "/usr/bin/curl",
+                "-q",
+                "-sS",
+                "--max-time",
+                "180",
+                "-H",
+                "@-",
+                "-H",
+                "Content-Type: application/json",
+                "--data-binary",
+                "@/dev/fd/" + str(f.fileno()),
+                ENDPOINT,
+            ],
+            input=b"x-goog-api-key: " + key + b"\n",
+            pass_fds=(f.fileno(),),
+        )
+    a = json.loads(out)
+    if "error" in a:
+        err = a["error"]
+        print("Google:", err.get("code"), err.get("status"), file=sys.stderr)
+        raise ValueError("Google rejected request: " + str(err.get("status")))
+    if not a.get("candidates"):
+        raise ValueError("No candidates")
+    return a
+
+
+def response(a):
+    c = a["candidates"][0]
+    blocks = []
+    for part in c.get("content", {}).get("parts", []):
+        if part.get("thought"):
+            continue
+        if "functionCall" in part:
+            fn = part["functionCall"]
+            i = "toolu_" + uid()
+            calls[i] = part
+            blocks.append(
+                {
+                    "type": "tool_use",
+                    "id": i,
+                    "name": fn["name"],
+                    "input": fn.get("args", {}),
+                }
+            )
+        elif part.get("text"):
+            blocks.append({"type": "text", "text": part["text"]})
+    if not blocks:
+        raise ValueError("Empty response: " + str(c.get("finishReason")))
+    reason = (
+        "tool_use"
+        if any(b["type"] == "tool_use" for b in blocks)
+        else "max_tokens"
+        if c.get("finishReason") == "MAX_TOKENS"
+        else "end_turn"
+    )
+    u = a.get("usageMetadata", {})
+    usage = {
+        "input_tokens": u.get("promptTokenCount", 0),
+        "output_tokens": u.get("candidatesTokenCount", 0)
+        + u.get("thoughtsTokenCount", 0),
+    }
+    print(
+        a.get("modelVersion", MODEL),
+        usage,
+        [b.get("name", "text") for b in blocks],
+        file=sys.stderr,
+    )
+    return {
+        "id": "msg_" + uid(),
+        "type": "message",
+        "model": MODEL,
+        "role": "assistant",
+        "content": blocks,
+        "stop_reason": reason,
+        "stop_sequence": None,
+        "usage": usage,
+    }
+
+
+def events(m):
+    yield {
+        "type": "message_start",
+        "message": {
+            **m,
+            "content": [],
+            "stop_reason": None,
+            "usage": {**m["usage"], "output_tokens": 0},
+        },
+    }
+    for i, b in enumerate(m["content"]):
+        tool = b["type"] == "tool_use"
+        start = {**b, "input": {}} if tool else {"type": "text", "text": ""}
+        yield {"type": "content_block_start", "index": i, "content_block": start}
+        delta = (
+            {"type": "input_json_delta", "partial_json": json.dumps(b["input"])}
+            if tool
+            else {"type": "text_delta", "text": b["text"]}
+        )
+        yield {"type": "content_block_delta", "index": i, "delta": delta}
+        yield {"type": "content_block_stop", "index": i}
+    yield {
+        "type": "message_delta",
+        "delta": {"stop_reason": m["stop_reason"], "stop_sequence": None},
+        "usage": m["usage"],
+    }
+    yield {"type": "message_stop"}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        if self.path.split("?")[0] != "/v1/messages":
+            return self.send_error(404)
+        if (
+            not secrets.compare_digest(self.headers.get("x-api-key", ""), TOKEN)
+            and self.headers.get("Authorization") != "Bearer " + TOKEN
+        ):
+            return self.send_error(403)
+        n = int(self.headers.get("Content-Length", 0))
+        if not 0 < n < 16000000:
+            return self.send_error(413)
+        try:
+            req = json.loads(self.rfile.read(n))
+            m = response(google(translate(req)))
+        except (
+            OSError,
+            ValueError,
+            LookupError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as e:
+            print("Adapter:", type(e).__name__, file=sys.stderr)
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(
+                b'{"type":"error","error":{"type":"invalid_request_error","message":"Neon adapter failed. No fallback."}}'
+            )
+            return
+        self.send_response(200)
+        if req.get("stream"):
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for e in events(m):
+                self.wfile.write(
+                    (
+                        "event: " + e["type"] + "\ndata: " + json.dumps(e) + "\n\n"
+                    ).encode()
+                )
+        else:
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(m).encode())
+
+
+def main():
+    if any(
+        x.split("=")[0]
+        in (
+            "--fallback-model",
+            "--model",
+            "--settings",
+            "--setting-sources",
+            "--resume",
+            "--continue",
+            "-c",
+            "-r",
+        )
+        for x in sys.argv[1:]
+    ):
+        sys.exit("Only fresh, fixed-model sessions supported")
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("CLAUDE", "ANTHROPIC", "GEMINI", "GOOGLE_API"))
+        }
+        env["PATH"] = str(Path.home() / ".local/bin") + ":" + env["PATH"]
+        env.update(
+            ANTHROPIC_BASE_URL="http://127.0.0.1:" + str(server.server_port),
+            ANTHROPIC_API_KEY=TOKEN,
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            NO_PROXY="127.0.0.1,localhost",
+            no_proxy="127.0.0.1,localhost",
+        )
+        args = [
+            "claude",
+            "--bare",
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
+            "--model",
+            MODEL,
+            *sys.argv[1:],
+        ]
+        return subprocess.call(args, env=env)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
