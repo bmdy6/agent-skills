@@ -11,7 +11,7 @@ def main():
         raise SystemExit("macOS only")
     home = Path.home()
     root = home / ".agents/prompts"
-    roles = [root / f"{name}-role.md" for name in ("pi", "hermes")]
+    roles = [root / f"{name}-role.md" for name in ("hermes", "pi")]
     core = home / ".codex/AGENTS.md"
     if not all(p.is_file() for p in [core, *roles]):
         raise SystemExit("Prepare the shared core and both private role files first")
