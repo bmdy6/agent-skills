@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Package a self-contained Blender 5.3 scene for manual Colab GPU execution."""
+
+import argparse
+import base64
+import hashlib
+import json
+import zlib
+from pathlib import Path
+
+REMOTE = r'''
+import base64,hashlib,zlib,subprocess,time,os,zipfile
+from pathlib import Path
+from google.colab import files
+import tempfile
+root=Path(tempfile.mkdtemp(prefix=job+'-',dir='/content'))
+root.mkdir(exist_ok=True)
+os.chdir(root)
+def run(args,limit=180):
+    subprocess.run(args,check=True,timeout=limit)
+def sha(p):
+    with open(p,'rb') as f:
+        h=hashlib.sha256()
+        for chunk in iter(lambda:f.read(1<<20),b''):h.update(chunk)
+        return h.hexdigest()
+run(['nvidia-smi','--query-gpu=name,driver_version,memory.total','--format=csv'])
+scene=Path('scene.blend')
+scene.write_bytes(zlib.decompress(base64.b64decode(payload)))
+if sha(scene)!=digest:raise RuntimeError('scene integrity')
+print('SCENE_OK',digest,flush=True)
+name='blender-5.3.1-linux-x64'
+archive=name+'.tar.xz'
+expected='32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe'
+if not Path(archive).exists() or sha(archive)!=expected:
+    run(['curl','-fsSL','--retry','1','-o',archive,'https://download.blender.org/release/Blender5.3/'+archive])
+if sha(archive)!=expected:raise RuntimeError('Blender integrity')
+if not Path(name+'/blender').exists():run(['tar','-xf',archive])
+exe=str(root/name/'blender')
+print('BLENDER_OK',flush=True)
+configure="""
+import bpy
+p=bpy.context.preferences.addons['cycles'].preferences
+for backend in ['OPTIX','CUDA']:
+    try:
+        p.compute_device_type=backend
+        p.refresh_devices()
+        gpu=[d for d in p.devices if d.type==backend]
+        if gpu:break
+    except (TypeError,RuntimeError):pass
+else:raise RuntimeError('GPU required')
+for d in p.devices:d.use=(d.type==backend)
+s=bpy.context.scene
+s.render.engine='CYCLES'
+s.cycles.device='GPU'
+s.render.image_settings.file_format='PNG'
+s.render.filepath='//render_####'
+s.render.use_file_extension=True
+print('CYCLES_GPU',backend,gpu[0].name,s.cycles.samples,flush=True)
+"""
+start=time.time()
+with open('render.log','w') as f:
+    proc=subprocess.run([exe,'--background','--factory-startup','--disable-autoexec',str(scene),'--python-exit-code','7','--python-expr',configure,'-f',frames],stdout=f,stderr=subprocess.STDOUT,timeout=timeout,check=False)
+log=Path('render.log').read_text(errors='replace')
+print('\n'.join(l for l in log.splitlines() if 'CYCLES_GPU' in l or 'Saved:' in l or 'Time:' in l)[-1600:])
+if proc.returncode or 'CYCLES_GPU' not in log:
+    print(log[-1200:]);raise RuntimeError('render failed')
+output=[Path('render_%04d.png'%i) for i in range(first,last+1)]
+if not all(x.is_file() and x.stat().st_size>128 for x in output):raise RuntimeError('missing frame')
+with zipfile.ZipFile(job+'.zip','w') as f:
+    for x in output+[Path('render.log')]:f.write(x)
+print('RENDER_DONE',len(output),round(time.time()-start,2),sha(job+'.zip'),flush=True)
+files.download(job+'.zip')
+'''
+
+
+def build(scene, first, last, timeout):
+    if not (1 <= first <= last <= 9999 and 1 <= timeout <= 1200):
+        raise ValueError("frame range or timeout")
+    if not scene or len(scene) > 12 * 1024 * 1024:
+        raise ValueError("Pack a scene under 12 MiB")
+    digest = hashlib.sha256(scene).hexdigest()
+    job = f"cycles-{digest[:10]}-{first}-{last}"
+    frames = str(first) if first == last else f"{first}..{last}"
+    params = {
+        "job": job,
+        "first": first,
+        "last": last,
+        "frames": frames,
+        "timeout": timeout,
+        "digest": digest,
+        "payload": base64.b64encode(zlib.compress(scene, 1)).decode(),
+    }
+    src = (
+        "#@title Cycles GPU render (packed Blender scene)\n"
+        + "".join(f"{k}={v!r}\n" for k, v in params.items())
+        + REMOTE
+    )
+    compile(src, "colab", "exec")
+    return {
+        "nbformat": 4,
+        "nbformat_minor": 0,
+        "metadata": {
+            "accelerator": "GPU",
+            "colab": {"name": job + ".ipynb", "gpuType": "T4"},
+            "kernelspec": {"name": "python3", "display_name": "Python 3"},
+        },
+        "cells": [
+            {
+                "cell_type": "code",
+                "metadata": {"id": "renderGPU", "cellView": "form"},
+                "source": src.splitlines(True),
+                "outputs": [],
+                "execution_count": None,
+            }
+        ],
+    }
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("blend", type=Path)
+    p.add_argument("out", type=Path)
+    p.add_argument("first", type=int)
+    p.add_argument("last", type=int, nargs="?")
+    p.add_argument("--timeout", type=int, default=600)
+    a = p.parse_args()
+    nb = build(
+        a.blend.read_bytes(),
+        a.first,
+        a.last if a.last is not None else a.first,
+        a.timeout,
+    )
+    with a.out.open("x") as f:
+        json.dump(nb, f)
+    print(nb["metadata"]["colab"]["name"], a.out.stat().st_size)
