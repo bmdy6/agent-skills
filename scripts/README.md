@@ -99,3 +99,9 @@ Gemini（command 含 `--no-tools`，required=true）和 Grok（required=false）
 保留 general/security 两个必需 Codex 审查器，prompt_mode 为 dir_arg。
 旧版本可用 cross-review 作为 `ops.cross_reviewer.command`，保留 model 和其它门禁。
 使用受保护的 settings 命令预览、确认、回读；具体运行时与模型可用性需另行验证。
+
+## 本机规则同步（macOS）
+
+在本机准备 `~/.codex/AGENTS.md`（含“# 全局工作约定”和“## 授权边界”），以及仅本机保存的 `~/.agents/prompts/pi-role.md` 和 `hermes-role.md`。运行 `python3 scripts/prompt-sync/install.py`，安装当前用户的 LaunchAgent，监视核心文件的实际路径和角色文件。切换软链目标后需要重新配置监视路径。
+
+脚本生成同目录的 pi.md、hermes.md 和 `~/.cursor/rules/personal-core.mdc`。Pi 和 Hermes 的客户端入口分别指向 pi.md 和 hermes.md，需自行检查并配置链接。安装器不改其他客户端入口。检测到脚本、任务配置或生成文件有独立修改时停止，先备份、比较再更新。手动检查用 `python3 ~/.agents/prompts/refresh.py`，加 `--apply` 执行更新。停用用 `launchctl bootout gui/$(id -u)/local.xiaoliang.prompt-refresh`，并移走对应 LaunchAgents plist，保留已生成内容。
