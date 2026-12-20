@@ -291,6 +291,16 @@ def main():
             NO_PROXY="127.0.0.1,localhost",
             no_proxy="127.0.0.1,localhost",
         )
+        startup = Path.home() / ".local/share/xiaoying-capabilities/startup.py"
+        if not startup.is_file():
+            sys.exit("Capability permissions unavailable")
+        else:
+            summary = subprocess.check_output(
+                [sys.executable, str(startup), "--text"], text=True
+            ).strip()
+            if not summary or "停用外部计费" in summary:
+                sys.exit("Capability permissions unavailable")
+            extra = ["--append-system-prompt", summary]
         args = [
             "claude",
             "--bare",
@@ -299,6 +309,7 @@ def main():
             "--strict-mcp-config",
             "--model",
             MODEL,
+            *extra,
             *sys.argv[1:],
         ]
         return subprocess.call(args, env=env)
